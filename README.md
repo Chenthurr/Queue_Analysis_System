@@ -1,109 +1,189 @@
-# Real-Time CV Queue Management System
+# Real-Time Computer Vision Queue Management System
 
-## Project layout
+A real-time queue monitoring prototype built with **YOLOv8, OpenCV, FastAPI, and centroid tracking**. It detects people in a video stream, tracks detections across frames, checks whether each person is inside a configurable queue region (ROI), and exposes queue status through a lightweight web dashboard.
 
+> **Project status:** This repository documents a local prototype. Detection quality and estimated waiting time depend on the camera angle, video quality, ROI calibration, model choice, and the configured minutes-per-person assumption. Validate it with representative footage before using it in an operational setting.
+
+## Features
+
+- **Person detection:** YOLOv8 detects people in each processed frame.
+- **Centroid tracking:** assigns stable IDs to detections and tolerates short detection gaps.
+- **ROI-based queue counting:** uses a configurable polygon to count people in the queue area.
+- **Count smoothing:** applies a rolling average to reduce frame-to-frame count jitter.
+- **Wait-time estimate:** estimates waiting time using a configurable minutes-per-person multiplier.
+- **FastAPI endpoints:** exposes queue status and an annotated MJPEG video feed.
+- **Browser dashboard:** displays the latest queue metrics.
+
+## Architecture
+
+```text
+Video source (MP4 or webcam)
+          |
+          v
+    OpenCV frame capture
+          |
+          v
+       YOLOv8
+     person detection
+          |
+          v
+   Centroid tracker
+   stable person IDs
+          |
+          v
+  ROI membership check
+          |
+          v
+  Count smoothing + wait estimate
+          |
+          v
+       FastAPI
+       /      \
+      v        v
+Dashboard   JSON status + MJPEG feed
 ```
+
+### Project structure
+
+```text
 queue_system/
 ├── requirements.txt
-├── tracker.py       # CentroidTracker — gives each person a stable ID across frames
-├── vision.py         # QueueVision — YOLO inference + ROI logic + smoothing, runs in a thread
-├── main.py            # FastAPI app — exposes /api/queue-status, serves the dashboard
+├── tracker.py       # CentroidTracker: maintains person IDs across frames
+├── vision.py        # YOLO inference, ROI logic and smoothing
+├── main.py          # FastAPI app and video/API endpoints
 ├── static/
-│   └── index.html      # Polling dashboard (vanilla JS)
-└── demo_queue.mp4    # <- YOU add this (any mp4 with people standing/walking)
+│   └── index.html   # Browser dashboard
+└── demo_queue.mp4   # Optional local test video (not included)
 ```
 
-## 1. Environment setup
+## How the system works
+
+1. OpenCV reads frames from the configured video source.
+2. YOLOv8 detects people in each frame.
+3. The centroid tracker associates new detections with existing tracked people.
+4. The bottom-center point of each person's bounding box is tested against the queue ROI polygon. This approximates the person's position on the floor plane better than the box center.
+5. A rolling average smooths the raw queue count.
+6. FastAPI serves the latest metrics and annotated video independently of the inference loop.
+
+A background vision thread keeps inference separate from dashboard polling. This prevents every API request from triggering a new model inference.
+
+## Requirements
+
+- Python 3.9+
+- A webcam or an MP4 video containing people
+- CPU or compatible GPU supported by the installed PyTorch/Ultralytics build
+
+Main dependencies:
+
+- `ultralytics` — YOLOv8 inference
+- `opencv-python` — video capture and image processing
+- `fastapi` and `uvicorn[standard]` — API server
+- `numpy` — centroid and distance calculations
+- `python-multipart` — multipart support used by the application
+
+The first run may download the configured YOLO model weights automatically through Ultralytics.
+
+## Run locally
+
+### 1. Clone the repository
 
 ```bash
-python3 -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
+git clone https://github.com/Chenthurr/Queue_Analysis_System.git
+cd Queue_Analysis_System
+```
 
+### 2. Create an environment and install dependencies
+
+**Windows PowerShell**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-What each package is for:
-- `ultralytics` — YOLOv8 model + inference wrapper (pulls in `torch` automatically)
-- `opencv-python` — video I/O, ROI drawing, `pointPolygonTest`
-- `fastapi` + `uvicorn[standard]` — the API server
-- `numpy` — centroid/distance math in the tracker
-- `python-multipart` — required by FastAPI's `StaticFiles`/form handling
+**macOS / Linux**
 
-The first time you run the app, Ultralytics will auto-download
-`yolov8n.pt` (~6MB) into the working directory. No manual download step
-needed.
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
-## 2. Add a video file
+### 3. Configure the video source
 
-Drop any `.mp4` with people in frame into the project root and name it
-`demo_queue.mp4` (or change `VIDEO_SOURCE` in `main.py`). A phone recording
-of a line at a coffee shop, a public webcam recording, or a stock "queue"
-clip all work fine. To use a live webcam instead, set:
+Place an MP4 file in the project root and name it `demo_queue.mp4`, or update `VIDEO_SOURCE` in `main.py` to point to your own video.
+
+For a local webcam, configure:
 
 ```python
 VIDEO_SOURCE = 0
 ```
 
-## 3. Calibrate the ROI polygon
+The demo video is intentionally not committed; use footage you have permission to process.
 
-The `ROI_POLYGON` list in `main.py` is a placeholder. Your video's actual
-resolution and queue layout won't match it, so:
+### 4. Calibrate the queue region
 
-1. Run the server (see step 4).
-2. Open `http://localhost:8000/api/video-feed` in a browser tab. This
-   shows the raw feed with detections, IDs, and the current (probably
-   wrong) polygon drawn in yellow.
-3. Note where the real queue line is, in pixel coordinates of that video,
-   and edit the four `(x, y)` tuples in `ROI_POLYGON` to trace it.
-4. Restart the server to reload.
+Update `ROI_POLYGON` in `main.py` to match the queue area in your video:
 
-## 4. Run it
+1. Start the application.
+2. Open `http://127.0.0.1:8000/api/video-feed`.
+3. Inspect the annotated frame and note the video resolution.
+4. Edit the polygon's `(x, y)` coordinates to trace the queue floor area.
+5. Restart the application and verify that people outside the queue are excluded.
+
+The current polygon is a placeholder and must be calibrated for each camera view.
+
+### 5. Start the application
 
 ```bash
 python main.py
 ```
 
-Then open **http://localhost:8000** — that's the dashboard.
-Endpoints:
-- `GET /` — dashboard UI
-- `GET /api/queue-status` — JSON: `{queue_count, raw_count, estimated_wait_minutes, tracked_people, timestamp}`
-- `GET /api/video-feed` — debug MJPEG stream (ROI + boxes + IDs overlay)
+Open the dashboard at **http://127.0.0.1:8000**.
 
-## Architecture notes
+## API endpoints
 
-**Why a background thread instead of running inference inside the request
-handler?** If detection ran per-request, every dashboard poll would pay
-the full YOLO inference cost and the frame rate would be tied to your
-polling interval instead of the video's actual pace. Instead, `vision.py`
-runs continuously on its own thread, constantly updating a small shared
-state dict behind a lock. The FastAPI endpoint just reads that dict — it
-responds in microseconds regardless of how expensive inference is.
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/` | Queue dashboard |
+| GET | `/api/queue-status` | Latest queue metrics as JSON |
+| GET | `/api/video-feed` | Annotated MJPEG video stream |
 
-**Why two layers of smoothing (tracker grace period + moving average)?**
-They solve different problems:
-- The **tracker's `max_disappeared`** (in `tracker.py`) solves *identity*
-  loss — a specific person briefly vanishing from detection due to
-  occlusion. Their ID and last known position are preserved for N frames,
-  so they don't get dropped from the ROI count.
-- The **rolling average buffer** (in `vision.py`) solves *count* jitter —
-  even with stable IDs, minor per-frame noise (one frame a nearby
-  non-queue person edges into the ROI boundary, etc.) can bounce the raw
-  number around. Averaging the last 8 raw counts and rounding gives you a
-  number that changes only when the trend actually changes.
+The status response includes fields such as `queue_count`, `raw_count`, `estimated_wait_minutes`, `tracked_people`, and `timestamp`.
 
-**Why bottom-center instead of box-center for the ROI test?** A queue ROI
-is a floor-space, not a body-space. The bottom edge of a person's bounding
-box is the closest thing YOLO gives you to "where their feet are," which
-is what actually determines whether they're standing in the queue area.
-Box-center drifts up/down with how much of the person is visible in
-frame, which would make a standing person incorrectly test in/out of the
-ROI depending on box height alone.
+## Configuration and tuning
 
-## Tuning knobs (all in `main.py`'s `QueueVision(...)` call)
+The following values are passed to `QueueVision(...)` in `main.py`:
 
-| Param | Effect |
-|---|---|
-| `minutes_per_person` | Multiplier for wait-time estimate |
-| `smoothing_window` | Larger = smoother but slower to react to real changes |
-| `max_disappeared` | Larger = more occlusion tolerance, but slower to drop people who actually left |
-| `model_path` | Swap `yolov8n.pt` → `yolov8s.pt` for more accuracy at the cost of speed |
+| Parameter | Purpose | Trade-off |
+|---|---|---|
+| `minutes_per_person` | Converts queue count into an estimated wait | Must be calibrated using observed service times |
+| `smoothing_window` | Number of recent counts used for smoothing | Larger windows reduce jitter but react more slowly |
+| `max_disappeared` | Frames a track can remain missing | Larger values tolerate occlusion but may retain people who have left |
+| `model_path` | YOLO model weights | Larger models may improve detection but require more compute |
+
+## Limitations and responsible use
+
+- The ROI is camera-specific and must be calibrated for every deployment.
+- Occlusion, crowd density, lighting, camera movement, and viewing angle can affect detection and tracking.
+- The wait-time value is an estimate based on a configurable multiplier, not a learned service-time prediction.
+- The prototype has not been presented here as a production-validated system.
+- Use video only when you have the right to process it, and consider privacy, signage, retention, and applicable local requirements before deployment.
+
+## Suggested validation
+
+Before relying on the output, test representative clips and compare the system's queue count with manually labelled counts. Record count error, missed detections, false positives, and wait-time estimation error across different lighting and crowd conditions.
+
+## Future improvements
+
+- [ ] Add a configurable ROI editor instead of editing pixel coordinates in code.
+- [ ] Add automated tests for tracking, ROI membership, and count smoothing.
+- [ ] Add structured logs and health/readiness checks.
+- [ ] Add queue-count history and exportable analytics.
+- [ ] Evaluate detection and counting accuracy on labelled test videos.
+- [ ] Add Docker-based setup and deployment documentation.
+
+## License
+
+See the repository's license file, if present, for usage terms.
